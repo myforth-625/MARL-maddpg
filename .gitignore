@@ -1,0 +1,43 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+venv/
+env/
+.venv/
+conda-env/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+*.log
+logs/
+runs/
+
+# Training outputs
+checkpoints/
+models/
+weights/
+results/
+outputs/
+wandb/
+
+# Large data
+data/
+datasets/
+
+# Environment variables
+.env
+
+
