@@ -36,6 +36,76 @@ python restapi\platform_rest_api.py --host 0.0.0.0 --port 8008
 GET http://127.0.0.1:8008/health
 ```
 
+## 初始化调用逻辑
+
+正式接通前，先把初始化链路做成可选骨架：Python REST 服务先启动监听，然后在后台线程调用 Java platform 初始化接口。这样 platform 初始化过程中如果回调 Python，也能收到请求。
+
+### 使用已有场景初始化 platform
+
+如果 platform 数据库里已经有场景，Python 端只需要提供 `scenarioId`：
+
+```powershell
+python restapi\platform_rest_api.py `
+  --host 127.0.0.1 `
+  --port 8008 `
+  --platform-base-url http://127.0.0.1:8084 `
+  --scenario-id 1
+```
+
+启动后的调用顺序：
+
+```text
+1. Python 启动 REST 服务，监听 127.0.0.1:8008
+2. Python 后台调用 Java platform：
+   PUT /Simulation/InitSimulation/{scenarioId}
+3. platform 初始化场景、SimTopo、节点、链路和算法实体
+4. platform 后续 GET Python /api/v1/maddpg/uav-targets
+5. platform 后续 POST Python /api/v1/maddpg/env-feedback
+```
+
+### 从 Python 创建场景后初始化
+
+如果后续要由 Python 生成完整场景 JSON，可以先提供一个场景文件：
+
+```powershell
+python restapi\platform_rest_api.py `
+  --host 127.0.0.1 `
+  --port 8008 `
+  --platform-base-url http://127.0.0.1:8084 `
+  --scenario-json path\to\scenario.json
+```
+
+Python 会先调用：
+
+```text
+POST /aerial-scenarios
+```
+
+拿到返回的 `scenarioId` 后，再调用：
+
+```text
+PUT /Simulation/InitSimulation/{scenarioId}
+```
+
+如果只想看调用计划，不真正请求 platform：
+
+```powershell
+python restapi\platform_rest_api.py `
+  --scenario-id 1 `
+  --dry-run-platform-init
+```
+
+## 当前 TODO
+
+- [x] Python 提供 `GET /api/v1/maddpg/uav-targets`，给 platform 拉取 UAV 目标位置。
+- [x] Python 提供 `POST /api/v1/maddpg/env-feedback`，接收 platform 回传状态和奖励。
+- [x] Python 增加 `--scenario-id`，支持启动后调用 platform 初始化已有场景。
+- [x] Python 增加 `--scenario-json`，预留由 Python 创建 platform 场景的入口。
+- [ ] 将 `env-feedback` 逐步改名为 `platform-feedback`，和“platform 替换 environment”的语义统一。
+- [ ] 把 Python 原 `environment.reset()` 里的场景参数整理成 platform 的 `AerialScenarioInitParameter` JSON。
+- [ ] 将 `uav-targets` 从固定位置改成 MADDPG Actor 推理输出。
+- [ ] 在 platform 初始化完成后，明确一个“开始第一个时间片”的触发方式。
+
 ## 接口一：获取 UAV 目标位置
 
 ### 请求

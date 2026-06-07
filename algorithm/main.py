@@ -35,6 +35,64 @@ LR_A = 0.01  # actor 学习率
 LR_C = 0.01  # critic 学习率
 
 
+def bool_env(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.lower() in ("1", "true", "yes", "on")
+
+
+def parse_runtime_args():
+    parser = argparse.ArgumentParser(description="Run MADDPG training.")
+    parser.add_argument(
+        "--use-platform",
+        action="store_true",
+        default=bool_env("MADDPG_USE_PLATFORM", False),
+        help="Use Java platform feedback through the embedded REST bridge.",
+    )
+    parser.add_argument(
+        "--rest-host",
+        default=os.environ.get("MADDPG_REST_HOST", "127.0.0.1"),
+        help="REST bridge host, default: 127.0.0.1.",
+    )
+    parser.add_argument(
+        "--rest-port",
+        type=int,
+        default=int(os.environ.get("MADDPG_REST_PORT", "8008")),
+        help="REST bridge port, default: 8008.",
+    )
+    parser.add_argument(
+        "--feedback-timeout",
+        type=float,
+        default=float(os.environ.get("MADDPG_FEEDBACK_TIMEOUT", "60")),
+        help="Seconds to wait for platform feedback in reset/step.",
+    )
+    parser.add_argument(
+        "--platform-base-url",
+        default=os.environ.get("MADDPG_PLATFORM_BASE_URL", "http://127.0.0.1:8084"),
+        help="Java platform base URL, default: http://127.0.0.1:8084.",
+    )
+    parser.add_argument(
+        "--scenario-id",
+        type=int,
+        default=int(os.environ["MADDPG_SCENARIO_ID"]) if os.environ.get("MADDPG_SCENARIO_ID") else None,
+        help="Platform scenario id used by optional ContinueSimulation calls.",
+    )
+    parser.add_argument(
+        "--auto-continue-simulation",
+        action="store_true",
+        default=bool_env("MADDPG_AUTO_CONTINUE_SIMULATION", False),
+        help="After platform GETs uav-targets, Python sends PUT ContinueSimulation/{scenarioId}.",
+    )
+    parser.add_argument(
+        "--platform-request-timeout",
+        type=float,
+        default=float(os.environ.get("MADDPG_PLATFORM_REQUEST_TIMEOUT", "10")),
+        help="Seconds to wait for platform PUT calls.",
+    )
+    return parser.parse_args()
+
+
 # 为各个智能体创建当前与目标actor-critic网络
 def get_trainers(env, num_agents, obs_shape_n, action_shape_n):
     """
@@ -172,9 +230,19 @@ def agents_train(game_step, update_cnt, memory, obs_size, action_size, \
 
 
 if __name__ == '__main__':
+    args = parse_runtime_args()
     # init the env, agent and train the agents
     """step1: create the environment """
-    env = MultiAgentEnv()
+    env = MultiAgentEnv(
+        use_platform=args.use_platform,
+        rest_host=args.rest_host,
+        rest_port=args.rest_port,
+        feedback_timeout=args.feedback_timeout,
+        platform_base_url=args.platform_base_url,
+        scenario_id=args.scenario_id,
+        auto_continue_simulation=args.auto_continue_simulation,
+        platform_request_timeout=args.platform_request_timeout,
+    )
     t1 = time.time()
     """step2: create agents"""
     obs_shape_n = [env.observation_space[i].shape[0] for i in range(env.num_agents)]
@@ -203,6 +271,7 @@ if __name__ == '__main__':
 
     means = []
     stds = []
+    episode_compute_times = []
 
     rew_n_old = [0.0 for _ in range(env.num_agents)]  # set the init reward
     agent_info = [[[]]]  # placeholder for benchmarking info
@@ -227,6 +296,7 @@ if __name__ == '__main__':
     for episode_gone in range(EPISODE):
         mean = []
         std = []
+        episode_compute_time = 0.0
         # cal the reward print the debug data
         if game_step > 1 and game_step % 100 == 0:  # game_step即dqn中的learn_step_counter
             mean_agents_r = [round(np.mean(agent_rewards[idx][-200:-1]), 2) for idx in range(env.num_agents)]
@@ -237,6 +307,7 @@ if __name__ == '__main__':
         print('=Training: steps:{} episode:{}'.format(game_step, episode_gone))
 
         for episode_cnt in range(STEP):  # 每个episode 200 step
+            compute_start = time.perf_counter()
             # get action
             reward_step = []
             action_n = [agent(torch.from_numpy(obs).to(device, torch.float)).detach().cpu().numpy() \
@@ -244,6 +315,7 @@ if __name__ == '__main__':
 
             # interact with env
             new_obs_n, rew_n, done_n, info_n = env.step(action_n)
+            episode_compute_time += time.perf_counter() - compute_start
 
             # save the experience
             memory.add(obs_n, np.concatenate(action_n), rew_n, new_obs_n, done_n)
@@ -285,6 +357,9 @@ if __name__ == '__main__':
 
         means.append(mean)
         stds.append(std)
+        episode_compute_times.append(episode_compute_time)
+        print('episode {} local compute time for {} steps: {:.6f}s, avg step: {:.6f}s'.format(
+            episode_gone, STEP, episode_compute_time, episode_compute_time / STEP))
 
     episode_rewards = [x / 200 for x in episode_rewards]
     episode_rewards.pop()
@@ -298,6 +373,7 @@ if __name__ == '__main__':
     # print(np.max(avr_coverage_rate_0))
 
     np.save("rewards.npy", episode_rewards)
+    np.save("episode_compute_times.npy", episode_compute_times)
     plt.plot(np.arange(len(episode_rewards)), episode_rewards, 'r')  # 画收敛曲线 ######
     plt.savefig("reward.png")
     plt.show()

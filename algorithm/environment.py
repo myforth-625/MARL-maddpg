@@ -5,7 +5,9 @@
 # 4、添加噪声？
 import gym
 import math
+import os
 import numpy as np
+import sys
 from pathlib import Path
 from gym import spaces
 from gym.envs.registration import EnvSpec
@@ -16,17 +18,43 @@ from multiagents import MultiDiscrete
 DATA_DIR = Path(__file__).resolve().parent
 
 
+def bool_env(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.lower() in ("1", "true", "yes", "on")
+
+
 # environment for all agents in the multiagent world
 # currently code assumes that no agents will be created/destroyed at runtime!
 
 # time: 2021/04/02
 class MultiAgentEnv(gym.Env):
-    def __init__(self):
+    def __init__(
+            self,
+            use_platform=None,
+            rest_host="127.0.0.1",
+            rest_port=8008,
+            feedback_timeout=60.0,
+            platform_base_url="http://127.0.0.1:8084",
+            scenario_id=None,
+            auto_continue_simulation=False,
+            platform_request_timeout=10.0,
+            start_restapi=True):
         """
         初始化系统模型
         """
         self.info_callback = None
         self.done_callback = None
+        self.use_platform = bool_env("MADDPG_USE_PLATFORM", False) if use_platform is None else bool(use_platform)
+        self.platform_bridge = None
+        self.platform_feedback_timeout = feedback_timeout
+        self.platform_debug = bool_env("MADDPG_PLATFORM_DEBUG", True)
+        self._platform_feedback_count = 0
+        self._platform_current_obs_n = None
+        self._platform_current_reward_n = None
+        self._platform_current_done_n = None
+        self._platform_current_info_n = None
         self.num_uavs = 5  # 无人机数量
 
         self.area_height = 6000  # 区域 6km × 6km
@@ -71,26 +99,46 @@ class MultiAgentEnv(gym.Env):
         # 用户位置、数量
         self.num_users = 100
 
-        self.reset()
-
         # 整个环境来看智能体、用户实体的位置信息，为计算reward
         self.locations = np.zeros((self.num_agents, 2))
         self.height = np.zeros((self.num_agents, 1))
         # self.user_locations = np.zeros((self.num_users, 2))
         self.user_locations = np.load(DATA_DIR / "user_locations_3_100.npy")
 
-        for i, agent in enumerate(self.agents):
-            self.locations[i], self.height[i] = self.state_to_location(agent.state.p_pos)
-            # self.locations[i] = agent.state.p_pos
-            # self.height[i] = agent.height
-        # for i, user in enumerate(self.users):
-        #    self.user_locations[i] = user.state.p_pos
+        self.path_loss = np.zeros((self.num_agents, self.num_users))
+        self.uav_ue_set = [[] for _ in range(self.num_agents)]
+        self.capability = 0.0
 
-        # 系统初始容量、用户与无人机初始关联
-        self.path_loss = self.get_path_loss()
-        self.uav_ue_set = self.get_uav_ue_set()
-        self.capability = self.get_capability_nocomp()
-        print('init capability =', self.capability)
+        if self.use_platform:
+            self.platform_bridge = self._load_platform_bridge()
+            self.platform_bridge.configure_continue_simulation(
+                base_url=platform_base_url,
+                scenario_id=scenario_id,
+                timeout=platform_request_timeout,
+                enabled=auto_continue_simulation,
+            )
+            if start_restapi:
+                self.platform_bridge.start_background_server(rest_host, rest_port)
+            feedback_count, feedback = self.platform_bridge.wait_for_feedback_after(
+                self._platform_feedback_count,
+                self.platform_feedback_timeout,
+            )
+            self._apply_platform_feedback(feedback_count, feedback)
+            print('init platform feedback reward =', self.capability)
+        else:
+            self.reset()
+            for i, agent in enumerate(self.agents):
+                self.locations[i], self.height[i] = self.state_to_location(agent.state.p_pos)
+                # self.locations[i] = agent.state.p_pos
+                # self.height[i] = agent.height
+            # for i, user in enumerate(self.users):
+            #    self.user_locations[i] = user.state.p_pos
+
+            # 系统初始容量、用户与无人机初始关联
+            self.path_loss = self.get_path_loss()
+            self.uav_ue_set = self.get_uav_ue_set()
+            self.capability = self.get_capability_nocomp()
+            print('init capability =', self.capability)
         # 离散动作空间
         self.discrete_action_space = True
         # if true, action is a number 0...N, otherwise action is a one-hot N-dimensional vector
@@ -161,12 +209,101 @@ class MultiAgentEnv(gym.Env):
         h = np.array(h)
         return location2d, h
 
+    def _load_platform_bridge(self):
+        project_root = DATA_DIR.parent
+        project_root_text = str(project_root)
+        if project_root_text not in sys.path:
+            sys.path.insert(0, project_root_text)
+        from restapi import platform_rest_api
+        return platform_rest_api
+
+    def _platform_obs_snapshot(self):
+        if self._platform_current_obs_n is None:
+            return [self.observation(agent) for agent in self.agents]
+        return [obs.copy() for obs in self._platform_current_obs_n]
+
+    def _normalize_platform_list(self, values, default, dtype=float):
+        if not isinstance(values, list) or not values:
+            values = [default for _ in range(self.num_agents)]
+        if len(values) < self.num_agents:
+            values = values + [values[-1] for _ in range(self.num_agents - len(values))]
+        return [dtype(item) for item in values[:self.num_agents]]
+
+    def _apply_platform_feedback(self, feedback_count, feedback):
+        obs_n = feedback.get("obs_n") or []
+        if not obs_n:
+            obs_n = [[2500.0, 2500.0, 200.0] for _ in range(self.num_agents)]
+        if len(obs_n) < self.num_agents:
+            obs_n = obs_n + [obs_n[-1] for _ in range(self.num_agents - len(obs_n))]
+
+        obs_arrays = []
+        for idx in range(self.num_agents):
+            obs = np.asarray(obs_n[idx], dtype=np.float32)
+            obs_arrays.append(obs)
+            if obs.shape[0] >= 3:
+                self.agents[idx].state.p_pos = obs[:3].astype(float)
+                self.locations[idx], self.height[idx] = self.state_to_location(self.agents[idx].state.p_pos)
+
+        reward_n = self._normalize_platform_list(feedback.get("reward_n"), 0.0, float)
+        done_n = self._normalize_platform_list(feedback.get("done_n"), False, bool)
+        info_n = feedback.get("info_n")
+        if not isinstance(info_n, dict):
+            info_n = {"n": info_n if isinstance(info_n, list) else []}
+        if "n" not in info_n:
+            info_n["n"] = []
+
+        self._platform_feedback_count = feedback_count
+        self._platform_current_obs_n = obs_arrays
+        self._platform_current_reward_n = reward_n
+        self._platform_current_done_n = done_n
+        self._platform_current_info_n = info_n
+        self.capability = float(np.mean(reward_n)) if reward_n else 0.0
+        if self.platform_debug:
+            print(
+                "[platform-env] feedback #{} reward={} obs_agents={}".format(
+                    feedback_count,
+                    self.capability,
+                    len(obs_arrays),
+                )
+            )
+
+    def _platform_reset(self):
+        if self._platform_current_obs_n is None:
+            feedback_count, feedback = self.platform_bridge.wait_for_feedback_after(
+                self._platform_feedback_count,
+                self.platform_feedback_timeout,
+            )
+            self._apply_platform_feedback(feedback_count, feedback)
+        return self._platform_obs_snapshot()
+
+    def _platform_step(self, action_n):
+        current_feedback_count = self._platform_feedback_count
+        self.platform_bridge.set_latest_actions(action_n, current_obs_n=self._platform_current_obs_n)
+        if self.platform_debug:
+            print("[platform-env] action #{} ready; waiting feedback > #{}".format(
+                self.platform_bridge.STATE.action_count,
+                current_feedback_count,
+            ))
+        feedback_count, feedback = self.platform_bridge.wait_for_feedback_after(
+            current_feedback_count,
+            self.platform_feedback_timeout,
+        )
+        self._apply_platform_feedback(feedback_count, feedback)
+        return (
+            self._platform_obs_snapshot(),
+            list(self._platform_current_reward_n),
+            list(self._platform_current_done_n),
+            dict(self._platform_current_info_n),
+        )
+
     def step(self, action_n):  # 需再认真看看
         """
 
         :param action_n:
         :return:
         """
+        if self.use_platform:
+            return self._platform_step(action_n)
 
         obs_n = []  # step后的新观察状态
         reward_n = []  # step所得reward
@@ -209,6 +346,11 @@ class MultiAgentEnv(gym.Env):
         :param agent:
         :return:
         """
+        if self.use_platform and self._platform_current_obs_n is not None:
+            agent_idx = self.agents.index(agent)
+            if agent_idx < len(self._platform_current_obs_n):
+                return self._platform_current_obs_n[agent_idx]
+
         # get positions of all entities in this agent's reference frame,无人机观测用户位置
         entity_pos = []
         for i in range(len(self.user_locations)):  # world.entities:
@@ -229,6 +371,9 @@ class MultiAgentEnv(gym.Env):
         reset world: set random initial states
         :return:
         """
+        if self.use_platform:
+            return self._platform_reset()
+
         for agent in self.agents:
             agent.state.p_pos = np.array([2500, 2500, 200])
             # agent.state.p_pos = np.random.randint(0, self.area_width, 2)
