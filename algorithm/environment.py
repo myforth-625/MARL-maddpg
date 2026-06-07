@@ -6,11 +6,14 @@
 import gym
 import math
 import numpy as np
+from pathlib import Path
 from gym import spaces
 from gym.envs.registration import EnvSpec
 from sklearn.cluster import AffinityPropagation
 from core import Agent, User
 from multiagents import MultiDiscrete
+
+DATA_DIR = Path(__file__).resolve().parent
 
 
 # environment for all agents in the multiagent world
@@ -74,7 +77,7 @@ class MultiAgentEnv(gym.Env):
         self.locations = np.zeros((self.num_agents, 2))
         self.height = np.zeros((self.num_agents, 1))
         # self.user_locations = np.zeros((self.num_users, 2))
-        self.user_locations = np.load("user_locations_3_100.npy")
+        self.user_locations = np.load(DATA_DIR / "user_locations_3_100.npy")
 
         for i, agent in enumerate(self.agents):
             self.locations[i], self.height[i] = self.state_to_location(agent.state.p_pos)
@@ -86,7 +89,7 @@ class MultiAgentEnv(gym.Env):
         # 系统初始容量、用户与无人机初始关联
         self.path_loss = self.get_path_loss()
         self.uav_ue_set = self.get_uav_ue_set()
-        self.capability = self.get_capability()
+        self.capability = self.get_capability_nocomp()
         print('init capability =', self.capability)
         # 离散动作空间
         self.discrete_action_space = True
@@ -239,7 +242,7 @@ class MultiAgentEnv(gym.Env):
 
         self.locations = np.zeros((self.num_agents, 2))  # 这三项是否有必要成为环境属性
         self.height = np.zeros((self.num_agents, 1))
-        self.user_locations = np.load("user_locations_3_100.npy")
+        self.user_locations = np.load(DATA_DIR / "user_locations_3_100.npy")
         # self.user_locations = np.zeros((self.num_users, 2))
         for i, agent in enumerate(self.agents):
             self.locations[i], self.height[i] = self.state_to_location(agent.state.p_pos)
@@ -269,7 +272,7 @@ class MultiAgentEnv(gym.Env):
 
         self.locations = np.zeros((self.num_agents, 2))  # 这三项是否有必要成为环境属性
         self.height = np.zeros((self.num_agents, 1))
-        self.user_locations = np.load("user_locations.npy")
+        self.user_locations = np.load(DATA_DIR / "user_locations.npy")
         # self.user_locations = np.zeros((self.num_users, 2))
         for i, agent in enumerate(self.agents):
             self.locations[i], self.height[i] = self.state_to_location(agent.state.p_pos)
@@ -365,19 +368,21 @@ class MultiAgentEnv(gym.Env):
         xiang3 = np.zeros((self.num_agents, 1))
         distance = np.zeros((self.num_agents, self.num_users))
         for i in range(self.num_agents):
+            height_i = float(self.height[i][0])
             for j in range(self.num_users):
                 xiang1[i][j] = math.pow((self.locations[i][0] - self.user_locations[j][0]), 2)
                 xiang2[i][j] = math.pow((self.locations[i][1] - self.user_locations[j][1]), 2)
-                xiang3[i] = math.pow(self.height[i], 2)
-                distance[i][j] = math.sqrt(xiang1[i][j] + xiang2[i][j] + xiang3[i])
+                xiang3[i] = math.pow(height_i, 2)
+                distance[i][j] = math.sqrt(xiang1[i][j] + xiang2[i][j] + xiang3[i][0])
 
         # 计算pro_los
         theta = np.zeros((self.num_agents, self.num_users))
         pro_los = np.zeros((self.num_agents, self.num_users))
         for i in range(self.num_agents):
+            height_i = float(self.height[i][0])
             for j in range(self.num_users):
                 theta[i][j] = math.asin(
-                    self.height[i] / distance[i][j]) * 180 / math.pi  # theta[i][j] = math.asin(uav_height / d[i][j])
+                    height_i / distance[i][j]) * 180 / math.pi  # theta[i][j] = math.asin(uav_height / d[i][j])
                 pro_los[i][j] = 1 / (1 + self.env_a * math.exp(-self.env_b * (theta[i][j] - self.env_a)))
 
         # 计算path_loss
@@ -595,5 +600,5 @@ class MultiAgentEnv(gym.Env):
         # print('new locations =', self.locations)
         self.path_loss = self.get_path_loss()
         self.uav_ue_set = self.get_uav_ue_set()
-        self.capability = self.get_capability()
+        self.capability = self.get_capability_nocomp()
         # print('new capability =', self.capability)
