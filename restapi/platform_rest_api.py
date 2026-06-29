@@ -280,6 +280,21 @@ def current_positions(current_obs_n: Any | None = None) -> list[list[float]]:
     ]
 
 
+def current_agent_ids(agent_count: int) -> list[str]:
+    _, feedback = get_latest_feedback()
+    if feedback:
+        states = feedback.get("uavStates") or []
+        agent_ids = []
+        for idx, state in enumerate(states):
+            if isinstance(state, dict):
+                agent_ids.append(str(state.get("agentId") or f"uav-{idx}"))
+        if agent_ids:
+            if len(agent_ids) < agent_count:
+                agent_ids.extend(f"uav-{idx}" for idx in range(len(agent_ids), agent_count))
+            return agent_ids[:agent_count]
+    return [f"uav-{idx}" for idx in range(agent_count)]
+
+
 def set_latest_actions(
     action_n: Any,
     current_obs_n: Any | None = None,
@@ -288,6 +303,7 @@ def set_latest_actions(
     actions = list_value(action_n)
     positions = current_positions(current_obs_n)
     agent_count = max(len(actions), len(positions), DEFAULT_AGENT_COUNT)
+    agent_ids = current_agent_ids(agent_count)
     uav_states = []
 
     for idx in range(agent_count):
@@ -301,7 +317,7 @@ def set_latest_actions(
                 base_position[2] + delta[2],
             ]
         )
-        uav_states.append({"agentId": f"uav-{idx}", "position": target})
+        uav_states.append({"agentId": agent_ids[idx], "position": target})
 
     response = {"uavStates": uav_states}
     with STATE.condition:
