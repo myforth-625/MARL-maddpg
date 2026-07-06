@@ -52,6 +52,7 @@ class ServerState:
     continue_timeout: float = 10.0
     platform_init_status: str = "not-requested"
     platform_init_detail: str | None = None
+    platform_init_count: int = 0
     scenario_id: int | None = None
     started_at: float = field(default_factory=time.time)
     condition: threading.Condition = field(default_factory=threading.Condition)
@@ -348,6 +349,7 @@ def configure_continue_simulation(
         STATE.auto_continue_simulation = enabled
         STATE.continue_status = "enabled" if enabled else "disabled"
         STATE.continue_detail = None
+        STATE.scenario_id = scenario_id
 
 
 def continue_simulation_once(reason: str = "manual") -> None:
@@ -377,6 +379,44 @@ def continue_simulation_once(reason: str = "manual") -> None:
             STATE.continue_status = "failed"
             STATE.continue_detail = str(exc)
         print(f"[platform-continue] failed: {exc}")
+
+
+def init_simulation_once(reason: str = "manual") -> bool:
+    with STATE.condition:
+        base_url = STATE.continue_base_url
+        scenario_id = STATE.continue_scenario_id
+        timeout = STATE.continue_timeout
+        STATE.platform_init_status = "running"
+        STATE.platform_init_detail = f"{reason}: initializing scenario {scenario_id}"
+        STATE.last_action_response = None
+        STATE.condition.notify_all()
+
+    if scenario_id is None:
+        with STATE.condition:
+            STATE.platform_init_status = "skipped"
+            STATE.platform_init_detail = "scenario id is not configured"
+        return False
+
+    url = platform_url(base_url, f"/Simulation/InitSimulation/{scenario_id}")
+    try:
+        status, _ = send_platform_request("PUT", url, None, timeout)
+        if status not in (HTTPStatus.OK, HTTPStatus.NO_CONTENT):
+            raise RuntimeError(f"unexpected init status: HTTP {status}")
+        with STATE.condition:
+            STATE.platform_init_count += 1
+            STATE.platform_init_status = "completed"
+            STATE.platform_init_detail = f"{reason}: initialized scenario {scenario_id}"
+            STATE.scenario_id = scenario_id
+            STATE.condition.notify_all()
+        print(f"[platform-init] initialized scenario {scenario_id}")
+        return True
+    except Exception as exc:
+        with STATE.condition:
+            STATE.platform_init_status = "failed"
+            STATE.platform_init_detail = str(exc)
+            STATE.condition.notify_all()
+        print(f"[platform-init] failed: {exc}")
+        return False
 
 
 def maybe_continue_simulation_async(reason: str) -> None:
@@ -417,6 +457,7 @@ def health() -> dict[str, Any]:
         "platformInit": {
             "status": STATE.platform_init_status,
             "detail": STATE.platform_init_detail,
+            "count": STATE.platform_init_count,
             "scenarioId": STATE.scenario_id,
         },
     }
@@ -524,6 +565,7 @@ def run_platform_initialization(args: argparse.Namespace) -> None:
 
         STATE.scenario_id = int(scenario_id)
         init_platform_simulation(args, STATE.scenario_id)
+        STATE.platform_init_count += 1
         STATE.platform_init_status = "completed"
         STATE.platform_init_detail = "platform simulation initialized"
         print(f"[platform-init] initialized scenario {STATE.scenario_id}")

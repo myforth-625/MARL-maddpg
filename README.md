@@ -17,7 +17,7 @@ python algorithm\main.py
 与 platform 联调时，使用 platform 模式：
 
 ```powershell
-python algorithm\main.py --use-platform --rest-host 127.0.0.1 --rest-port 8008 --feedback-timeout 600 --scenario-id 2 --auto-continue-simulation
+python algorithm\main.py --use-platform --rest-host 127.0.0.1 --rest-port 8008 --feedback-timeout 600 --scenario-id 2 python algorithm\main.py --use-platform --rest-host 127.0.0.1 --rest-port 8008 --feedback-timeout 600 --scenario-id 2 --auto-continue-simulation--auto-continue-simulation
 ```
 
 说明：

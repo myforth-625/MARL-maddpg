@@ -333,7 +333,7 @@ if __name__ == '__main__':
             game_step += 1
             obs_n = new_obs_n
             done = all(done_n)
-            terminal = (episode_cnt >= 200 - 1)
+            terminal = (episode_cnt >= STEP - 1)
             # print('episode_gone =', episode_gone, 'length =', len(episode_rewards))
             mean.append(np.mean(reward_step))
             std.append(np.std(reward_step))

@@ -55,6 +55,7 @@ class MultiAgentEnv(gym.Env):
         self._platform_current_reward_n = None
         self._platform_current_done_n = None
         self._platform_current_info_n = None
+        self._platform_reset_count = 0
         self.num_uavs = 5  # 无人机数量
 
         self.area_height = 6000  # 区域 6km × 6km
@@ -274,6 +275,17 @@ class MultiAgentEnv(gym.Env):
                 self.platform_feedback_timeout,
             )
             self._apply_platform_feedback(feedback_count, feedback)
+        elif self._platform_reset_count > 0:
+            current_feedback_count = self._platform_feedback_count
+            if not self.platform_bridge.init_simulation_once("episode reset"):
+                detail = self.platform_bridge.STATE.platform_init_detail
+                raise RuntimeError(f"platform episode reset failed: {detail}")
+            feedback_count, feedback = self.platform_bridge.wait_for_feedback_after(
+                current_feedback_count,
+                self.platform_feedback_timeout,
+            )
+            self._apply_platform_feedback(feedback_count, feedback)
+        self._platform_reset_count += 1
         return self._platform_obs_snapshot()
 
     def _platform_step(self, action_n):
